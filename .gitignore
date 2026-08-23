@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# runtime data / generated artifacts (not source)
+nifty_swing_bot/data/cache/
+nifty_swing_bot/database/*.db
+nifty_swing_bot/reports/screenshots/*.png
+nifty_swing_bot/reports/exports/*.csv
+nifty_swing_bot/reports/exports/*.xlsx
+nifty_swing_bot/reports/live_alerts.log
+!nifty_swing_bot/reports/screenshots/.gitkeep
+!nifty_swing_bot/reports/exports/.gitkeep
+
+.env
+.DS_Store
