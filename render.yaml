@@ -1,0 +1,55 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+#
+# Deploys the Streamlit dashboard (nifty_swing_bot/app.py) as a live web
+# service. Push this repo to GitHub, then on Render: New -> Blueprint,
+# point it at the repo, and Render will read this file automatically.
+#
+# NOTE: Render's free "web" plan spins the service down after ~15 minutes
+# of inactivity; the next visit triggers a slow cold start (30-60s). Set
+# `plan: starter` (or higher) below for an always-on instance.
+#
+# IMPORTANT: rootDir is deliberately left unset (repo root). app.py and
+# every module under nifty_swing_bot/ import each other as
+# `from nifty_swing_bot import config` / `from nifty_swing_bot.strategy
+# import ...` -- those are only resolvable when the repo root (the
+# directory *containing* nifty_swing_bot/) is on the Python path, which is
+# what happens when `streamlit run` is launched from there. Verified
+# locally: running `streamlit run nifty_swing_bot/app.py` from the repo
+# root works; setting rootDir to nifty_swing_bot/ and running `app.py`
+# from inside it fails with `ModuleNotFoundError: No module named
+# 'nifty_swing_bot'`. Do not "simplify" this by adding rootDir back.
+
+services:
+  - type: web
+    name: nifty50-swing-bot-dashboard
+    runtime: python
+    plan: free
+    buildCommand: "pip install -r nifty_swing_bot/requirements.txt"
+    # nifty_swing_bot/.streamlit/config.toml is NOT read here: Streamlit
+    # resolves .streamlit/config.toml relative to its CWD (repo root, in
+    # this command), not relative to app.py's own directory -- verified
+    # locally (server.headless/enableCORS/enableXsrfProtection all fall
+    # back to <default> unless cwd is nifty_swing_bot/ itself, which is the
+    # local-dev case, not this one). So every setting that file carries is
+    # passed explicitly as CLI flags below instead of relying on discovery.
+    startCommand: "streamlit run nifty_swing_bot/app.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false"
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: PYTHONIOENCODING
+        value: utf-8
+      - key: INTRADAY_DATA_SOURCE
+        value: openchart
+      - key: ACCOUNT_CAPITAL
+        value: "20000"
+      - key: RISK_PER_TRADE_PERCENT
+        value: "1.0"
+      # Only needed if INTRADAY_DATA_SOURCE=broker_api — set the real
+      # values in the Render dashboard (Environment tab), never commit them.
+      - key: KITE_API_KEY
+        sync: false
+      - key: KITE_API_SECRET
+        sync: false
+      - key: KITE_ACCESS_TOKEN
+        sync: false

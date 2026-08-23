@@ -23,6 +23,49 @@ pytest                              # run the unit test suite
 streamlit run app.py                # launch the dashboard
 ```
 
+## Deploy as a live website (Render)
+
+`render.yaml` at the repo root turns this into a hosted dashboard, the same
+way a site like a Streamlit-on-Render deployment works:
+
+1. Push this repo to GitHub (the `claude/swing-trading-bot-4wvq81` branch,
+   or merge it to your default branch first).
+2. On [render.com](https://render.com): **New +** → **Blueprint** → connect
+   the repo. Render reads `render.yaml` automatically and proposes one web
+   service, `nifty50-swing-bot-dashboard`.
+3. Click **Apply**. First build takes a few minutes (installing
+   pandas/streamlit/matplotlib/jugaad-data/openchart). When it's done you
+   get a public URL like `https://nifty50-swing-bot-dashboard.onrender.com`.
+4. Optional: in the service's **Environment** tab, add real broker
+   credentials (`KITE_API_KEY` etc.) if you set `INTRADAY_DATA_SOURCE=broker_api`
+   — those are declared with `sync: false` in `render.yaml` so Render never
+   asks you to commit them.
+
+Two things worth knowing about the free plan specifically:
+- It **spins down after ~15 minutes idle** and cold-starts slowly (30-60s)
+  on the next visit — normal Render free-tier behavior, not a bug. Set
+  `plan: starter` in `render.yaml` for an always-on instance.
+- The filesystem is **ephemeral** — the SQLite DB and any saved
+  screenshots/exports reset on every redeploy or restart. Fine for a live
+  viewer/demo; if you need history to persist, attach a Render Disk or an
+  external Postgres and point `database/db.py` at it.
+
+I verified the exact `buildCommand`/`startCommand` from `render.yaml` by
+running them for real, from the repo root, and confirming the server
+answers `HTTP 200` on `/` — this caught a real deploy-breaking bug before
+you'd hit it: setting Render's `rootDir` to `nifty_swing_bot/` (so it runs
+`app.py` from inside that folder) makes every `from nifty_swing_bot import
+...` fail with `ModuleNotFoundError`, because those absolute imports only
+resolve when the repo root — not the `nifty_swing_bot/` folder itself — is
+on the Python path. `render.yaml` deliberately keeps `rootDir` unset and
+references `nifty_swing_bot/app.py` and `nifty_swing_bot/requirements.txt`
+by path instead. It also does **not** rely on `nifty_swing_bot/.streamlit/
+config.toml` being auto-discovered (verified that it isn't, once CWD is
+the repo root rather than `nifty_swing_bot/`) — the headless/CORS/XSRF
+settings that file carries for local dev are passed as explicit `--server.*`
+CLI flags in `startCommand` instead, so the deployed site doesn't silently
+lose them.
+
 ## Data sources — read this before trusting any 4H/1H result
 
 Monthly/Weekly/Daily candles come from `jugaad-data` (NSE bhavcopy, EOD
