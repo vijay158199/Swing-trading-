@@ -117,9 +117,33 @@ silently dropped.
   `reports/live_alerts.log`) since no notification credentials were
   supplied — wire up a real provider once you have one.
 - Backtests in this environment were run against **synthetic OHLC data**
-  in the test suite (no outbound network access to NSE during
-  development). Before trusting real numbers, run the Section 48
-  acceptance checklist below against live-fetched data.
+  in the test suite (this sandbox's egress policy blocks `nseindia.com`
+  outright — a 403 policy denial, confirmed via the proxy status endpoint,
+  not a code or credentials problem). Before trusting real numbers, run
+  the Section 48 acceptance checklist below against live-fetched data.
+- **What was verified without live access, and how:** `data/downloader.py`
+  and `data/intraday_downloader.py` were checked against the *actual*
+  installed `jugaad-data`/`openchart` library source (signatures, real
+  column names, real return shapes) and exercised with mocked responses
+  shaped exactly like those libraries produce
+  (`tests/test_data_source_integration.py`). That process caught and fixed
+  three real bugs before they could hit production: a nonexistent
+  `NSEData.download()` call, a wrong `exchange=` kwarg (the real API takes
+  `segment=`), and code that assumed the timestamp came back as a column
+  when OpenChart 0.2.0 actually returns it as the DataFrame's index. It
+  also caught a pandas-version-dependent bug in the 4H/1H session
+  resampler (`data/intraday_downloader.py`): comparing `Timestamp.value`
+  — always nanoseconds — against a `DatetimeIndex.view("int64")` whose
+  native unit varies by pandas version (microseconds on pandas 3.x)
+  silently collapsed every 1-minute bar into a single bin. Fixed by using
+  `DatetimeIndex.searchsorted()` instead of manual int64 arithmetic;
+  regression-tested in `tests/test_intraday_downloader.py`.
+- **Still unverified without a live fetch:** whether OpenChart's returned
+  timestamps are already IST wall-clock or need a UTC→IST conversion (see
+  the code comment in `fetch_intraday_1min`) — its own source strips tz
+  info after converting from UTC without re-localizing, so this can only
+  be confirmed by checking that a real trading day's first bar reads
+  ~09:15, not ~03:45 or ~14:45.
 
 ## Section 48 acceptance checklist
 

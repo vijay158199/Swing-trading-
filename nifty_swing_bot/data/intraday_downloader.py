@@ -81,18 +81,19 @@ def resample_intraday(one_min_df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     df = one_min_df.sort_index()
     df["_day"] = df.index.floor("D")
 
-    bins = []
     labels = []
     for day, day_df in df.groupby("_day"):
         edges = _session_bin_edges(day, minutes)
         if not edges:
             continue
-        edge_arr = np.array([e.value for e in edges])
-        idx_positions = np.searchsorted(edge_arr, day_df.index.view("int64"), side="right") - 1
+        # Use DatetimeIndex.searchsorted (not a manual int64/.value comparison):
+        # a DatetimeIndex's native storage resolution (ns/us/etc, which varies
+        # by pandas version) does not necessarily match Timestamp.value's
+        # fixed nanosecond unit, so comparing raw ints directly can silently
+        # misalign every bar into the wrong bin.
+        idx_positions = pd.DatetimeIndex(edges).searchsorted(day_df.index, side="right") - 1
         idx_positions = np.clip(idx_positions, 0, len(edges) - 1)
-        bin_labels = [edges[i] for i in idx_positions]
-        bins.extend(day_df.index)
-        labels.extend(bin_labels)
+        labels.extend(edges[i] for i in idx_positions)
 
     df = df.drop(columns="_day")
     df["_bin"] = labels
@@ -127,11 +128,14 @@ def fetch_intraday_1min(
         if config.INTRADAY_DATA_SOURCE == "openchart":
             from openchart import NSEData
 
+            # NSEData needs no separate download/login step; `historical()`
+            # handles session cookies internally. `segment='EQ'` selects
+            # cash-market equities (not 'exchange=' -- that kwarg doesn't
+            # exist on this API).
             nse = NSEData()
-            nse.download()
             raw = nse.historical(
                 symbol=symbol,
-                exchange="NSE",
+                segment="EQ",
                 start=dt.datetime.combine(start, SESSION_OPEN),
                 end=dt.datetime.combine(end, SESSION_CLOSE),
                 interval="1m",
@@ -140,11 +144,33 @@ def fetch_intraday_1min(
                 raise IntradayUnavailableError(f"OpenChart returned no 1-min rows for {symbol}")
 
             raw = raw.rename(columns={c: c.lower() for c in raw.columns})
-            ts_col = "timestamp" if "timestamp" in raw.columns else raw.columns[0]
-            raw[ts_col] = pd.to_datetime(raw[ts_col])
-            df = raw.set_index(ts_col)[["open", "high", "low", "close", "volume"]].sort_index()
+            if "timestamp" in raw.columns:
+                # some OpenChart versions return the timestamp as a column
+                raw["timestamp"] = pd.to_datetime(raw["timestamp"])
+                df = raw.set_index("timestamp")[["open", "high", "low", "close", "volume"]].sort_index()
+            else:
+                # installed version (0.2.0) already returns a DatetimeIndex
+                # named "Timestamp" -- use it directly rather than hunting
+                # for a timestamp column among the price columns.
+                df = raw[["open", "high", "low", "close", "volume"]].sort_index()
+                if not isinstance(df.index, pd.DatetimeIndex):
+                    df.index = pd.to_datetime(df.index)
+
+            # NOTE: OpenChart 0.2.0's process_historical_data() converts the
+            # API's epoch-ms timestamps via `utc=True` and then *strips* the
+            # tz info without converting to IST first -- so whether the
+            # resulting naive value is already local IST wall-clock or is
+            # actually still UTC wall-clock depends on what the upstream API
+            # encoded. We assume it's already IST (the common convention for
+            # Indian market data feeds) and localize as such. VERIFY THIS
+            # against a live fetch before trusting 4H/1H timestamps: the
+            # first bar of a trading day should read ~09:15, not ~03:45 or
+            # ~14:45. If it's off, convert from UTC instead of localizing:
+            #   df.index = df.index.tz_localize("UTC").tz_convert(config.MARKET_TZ)
             if df.index.tz is None:
                 df.index = df.index.tz_localize(config.MARKET_TZ)
+            else:
+                df.index = df.index.tz_convert(config.MARKET_TZ)
 
             df.to_csv(_cache_path(symbol))
             earliest = df.index.min().date().isoformat()
