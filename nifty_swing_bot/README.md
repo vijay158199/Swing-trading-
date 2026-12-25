@@ -19,8 +19,9 @@ pip install -r requirements.txt
 cp .env.example .env      # fill in intraday source / broker creds if you have them
 set PYTHONIOENCODING=utf-8  # Windows only (see "Windows notes" below)
 
-pytest                              # run the unit test suite
-streamlit run app.py                # launch the dashboard
+cd ..                                   # tests need the repository root
+python -m pytest nifty_swing_bot        # run the unit test suite
+streamlit run nifty_swing_bot/app.py    # launch the dashboard
 ```
 
 ## Deploy as a live website (Render)
@@ -103,6 +104,34 @@ app falls back to any locally cached data (`data/cache/*.csv`) and
 otherwise reports clearly that live data couldn't be fetched — it never
 fabricates candles.
 
+## Agent Debate (round 1)
+
+The **Agent Debate** page freezes one market snapshot and gives it to a
+Bullish and a Bearish analyst that run at the same time and never see each
+other's report. The later rounds and the final decision are not built yet, so
+the page gives no verdict.
+
+- **Evidence.** Code computes every fact from Upstox daily candles (weekly
+  bars are built from them, 15-minute is optional) and numbers it. Agents
+  cite those numbers. `debate/validation.py` drops a claim that cites
+  nothing, states a figure its evidence does not contain, or leans on data
+  nobody supplied, such as order flow or FII/DII.
+- **Coverage.** The stocks in `debate/seed_instruments.csv` on NSE or BSE,
+  plus NIFTY, BANKNIFTY and SENSEX. An ISIN changes after a split, and the
+  row then needs updating: Upstox answers "Invalid Instrument key".
+- **Engines.** `DEBATE_ENGINE=rules` (default) uses fixed evidence weights and
+  needs no key. `DEBATE_ENGINE=claude` needs `ANTHROPIC_API_KEY` and is billed
+  per run. Claude Opus 5.6 needs 30-day data retention on the API account.
+- **Confidence** is the share of weighted evidence on that side. It is not a
+  probability of profit and has not been backtested.
+- **Audit.** Each run is saved in SQLite (`debate_runs`, `debate_reports`,
+  `debate_logs`) with its candles and a SHA-256 of the snapshot.
+- **Data terms.** Upstox allows its market data for your own private use only.
+  Do not open this page to other people without a licensed data vendor.
+
+`DEBATE_LIVE=1 python -m pytest nifty_swing_bot/tests/test_debate_live.py`
+runs the agents on real prices.
+
 ## Architecture
 
 ```
@@ -110,6 +139,7 @@ nifty_swing_bot/
 ├── app.py                 Streamlit dashboard (12 pages)
 ├── config.py               every threshold, single source of truth
 ├── data/                   EOD + intraday downloaders, cleaning/validation
+├── debate/                 agent debate: evidence, agents, validation, audit
 ├── strategy/                the ICT/SMC engine (one function per concept)
 │   └── signal_engine.py    orchestrates the full pipeline; used by BOTH
 │                           backtest and live (never two rule sets)
@@ -118,7 +148,7 @@ nifty_swing_bot/
 ├── live/                    live monitor state machine + alerting
 ├── charts/                  candlestick + annotated setup screenshots
 ├── database/                SQLite schema/persistence
-└── tests/                    pytest suite (54 tests)
+└── tests/                    pytest suite
 ```
 
 The **one rule that holds the whole system together**: every

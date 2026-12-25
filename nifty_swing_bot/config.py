@@ -10,10 +10,18 @@ setups.
 import os
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 # ------------------------------------------------------------------
 # Paths
 # ------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
+
+# Real environment variables win, and blank lines copied from .env.example are ignored.
+for _key, _value in dotenv_values(BASE_DIR / ".env").items():
+    if _value:
+        os.environ.setdefault(_key, _value)
+
 DATA_DIR = BASE_DIR / "data" / "cache"
 DB_PATH = BASE_DIR / "database" / "nifty_swing_bot.db"
 REPORTS_DIR = BASE_DIR / "reports"

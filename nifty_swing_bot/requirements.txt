@@ -7,3 +7,5 @@ pytest>=8.0
 jugaad-data>=0.28
 openchart>=0.1.5
 python-dotenv>=1.0
+requests>=2.31
+anthropic>=2.25
