@@ -20,6 +20,8 @@ CAUTION = {"BUY": 0, "SELL": 0, "WAIT": 1, "NO TRADE": 2}
 # News, depth and FII/DII can overturn a price-only case, so confidence is capped without them.
 MAX_CONFIDENCE_PRICE_ONLY = 70
 MAX_ENTRY_DISTANCE_ATR = 3.0
+# Selling short lost money under every rule set tried on 2012 to 2018 prices.
+TRADED_SIDES = ("bullish",)
 
 
 def surviving(report: AgentReport, exchanges: list[Exchange]) -> list[ValidatedClaim]:
@@ -73,6 +75,15 @@ def propose(snapshot: Snapshot, bullish: AgentReport, bearish: AgentReport,
         Gate("The entry is verified", plan is not None,
              f"Zone {plan.zone.evidence_id}." if plan else f"No verified {side} entry zone."),
     ]
+    gates.append(Gate("This side is one the rules trade", side in TRADED_SIDES,
+                      "Buying is the only side traded, although no edge is proven for it yet." if side in TRADED_SIDES else
+                      "Selling short lost money in tests on 2012 to 2018 prices, so a bearish case means stay out."))
+    if not snapshot.instrument.is_index:
+        strength = next((e for e in snapshot.evidence if e.category == "relative_strength"), None)
+        gates.append(Gate("The stock is stronger than the NIFTY 50" if side == "bullish" else
+                          "The stock is weaker than the NIFTY 50",
+                          strength is not None and strength.side == side,
+                          strength.statement if strength else "There is less than a year of matching prices."))
     if plan:
         gates.append(Gate("The entry is within reach", plan.distance_atr <= MAX_ENTRY_DISTANCE_ATR,
                           f"{plan.distance_atr:g} ATR from the last close; the limit is "
@@ -80,7 +91,7 @@ def propose(snapshot: Snapshot, bullish: AgentReport, bearish: AgentReport,
         enough = plan.risk_reward is not None and plan.risk_reward >= config.MIN_RISK_REWARD
         gates.append(Gate(
             f"Risk/reward is at least 1:{config.MIN_RISK_REWARD:g}", enough,
-            f"1:{plan.risk_reward:.2f} to target 1." if plan.risk_reward is not None else "No verified target."))
+            f"1:{plan.risk_reward:.2f} to target 1." if plan.risk_reward is not None else "No liquidity pool is far enough away to pay for the risk."))
 
     if not all(g.passed for g in gates):
         verdict = "NO TRADE"

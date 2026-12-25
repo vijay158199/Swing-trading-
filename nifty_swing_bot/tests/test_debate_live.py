@@ -38,14 +38,13 @@ def test_real_prices(tmp_path, symbol, exchange, bull, bear):
 
 
 @pytest.mark.parametrize("symbol, date, verdict", [
-    ("HDFCBANK", "2026-11-23", "BUY"), ("RELIANCE", "2026-06-22", "SELL"),
-    ("MARUTI", "2026-12-24", "WAIT"), ("NIFTY", "2026-12-24", "NO TRADE")])
+    ("SBIN", "2026-10-22", "BUY"), ("RELIANCE", "2026-06-22", "NO TRADE"),
+    ("SBIN", "2026-10-20", "WAIT"), ("NIFTY", "2026-12-24", "NO TRADE")])
 def test_each_verdict_on_real_prices(tmp_path, symbol, date, verdict):
     d = run(tmp_path, symbol, "NSE", date).decision
     assert d.verdict == verdict, d.explanation
-    if verdict in ("BUY", "SELL"):
-        p, sign = d.plan, 1 if verdict == "BUY" else -1
-        assert sign * p.stop_loss < sign * p.entry < sign * p.target_1 and p.risk_reward >= 2
+    if verdict == "BUY":
+        assert d.plan.stop_loss < d.plan.entry < d.plan.target_1 and d.plan.risk_reward >= 2
 
 
 def test_intraday_uses_only_closed_candles(tmp_path):

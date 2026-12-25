@@ -103,7 +103,10 @@ class UpstoxMarketData:
     def daily(self, instrument: Instrument, start: dt.date, end: dt.date) -> pd.DataFrame:
         key = quote(instrument.key, safe="")
         data = self._get(f"/v3/historical-candle/{key}/days/1/{end}/{start}")
-        return self._frame(data["candles"])
+        df = self._frame(data["candles"])
+        # Some candles before 2020 are stamped 09:15 instead of midnight, and one day appears twice.
+        df.index = df.index.normalize()
+        return df[~df.index.duplicated(keep="last")]
 
     def minutes(self, instrument: Instrument, interval: int, start: dt.date, end: dt.date,
                 include_today: bool) -> pd.DataFrame:

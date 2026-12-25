@@ -34,6 +34,8 @@ VOLUME_BARS = 20
 VOLUME_RATIO_THRESHOLD = 1.2
 ENTRY_WINDOW = 3        # daily candles after a retest in which an entry may still trigger
 TARGET_LEVELS = 3
+YEAR_BARS, MONTH_BARS = 252, 21
+STRENGTH_MARGIN = 0.10  # lead over the NIFTY 50 that counts as strength
 PRICE_JUMP = 0.20       # an overnight move this large is almost always an unadjusted demerger or split
 GOLDEN_RATIO = 0.618
 TF_NAME = {"1W": "weekly", "1D": "daily", "15m": "15-minute"}
@@ -340,6 +342,20 @@ def _vix(b: _Builder, vix: pd.DataFrame) -> None:
           {"vix": level, "percentile": rank}, vix.index[-1])
 
 
+def _relative_strength(b: _Builder, daily: pd.DataFrame, nifty: pd.DataFrame) -> None:
+    """12-month return against the NIFTY 50. The last month is skipped because it tends to reverse."""
+    if min(len(daily), len(nifty)) <= YEAR_BARS or daily.index[-1] != nifty.index[-1]:
+        return
+    own, index = (float(df["close"].iloc[-1 - MONTH_BARS] / df["close"].iloc[-1 - YEAR_BARS] - 1)
+                  for df in (daily, nifty))
+    lead = own - index
+    side = "bullish" if lead > STRENGTH_MARGIN else "bearish" if lead < -STRENGTH_MARGIN else "neutral"
+    b.add("D-STRENGTH", "relative_strength", side, "1D",
+          f"Over 12 months, leaving out the latest month, the stock returned {own * 100:.1f}% and the "
+          f"NIFTY 50 {index * 100:.1f}%.",
+          {"stock_pct": own * 100, "nifty_pct": index * 100, "lead_pct": lead * 100}, daily.index[-1])
+
+
 def _records(df: pd.DataFrame) -> list[list]:
     return [[t.isoformat(), *map(float, row)] for t, row in
             zip(df.index, df[["open", "high", "low", "close", "volume"]].to_numpy())]
@@ -431,6 +447,7 @@ def build_snapshot(provider, instrument: Instrument, as_of: pd.Timestamp,
         try:
             nifty = load_daily(market_data.INDICES["NIFTY"])
             _trend(b, nifty, "1D", prefix="MKT", label="NIFTY 50")
+            _relative_strength(b, daily, nifty)
             frames["NIFTY_1D"] = nifty
         except MarketDataError as exc:
             unavailable.append(Unavailable("market_context", f"NIFTY 50 candles failed: {exc}"))

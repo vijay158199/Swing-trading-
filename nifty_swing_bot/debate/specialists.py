@@ -18,7 +18,7 @@ TECHNICAL = {"trend", "structure_break", "ema", "rsi", "macd", "vwap", "premium_
 LIQUIDITY = {"liquidity_sweep", "liquidity_pool", "liquidity_target"}
 HIGH_VIX_PERCENTILE = 80
 HIGH_ATR_PCT = 3.0
-MIN_STOP_ATR = 1.0  # a tighter stop sits inside one normal day's movement and flatters risk/reward
+MIN_STOP_ATR = 3.0  # chosen on 2012 to 2018 prices; tighter stops were hit by normal movement
 
 
 def _lean(items: list[Evidence], weights: dict[str, float]) -> str:
@@ -92,11 +92,12 @@ def build_plan(report: AgentReport, snapshot: Snapshot, capital: float | None = 
     levels = sorted({e.data["level"] for e in snapshot.evidence
                      if e.category == "liquidity_target" and e.data["pool_side"] == wanted
                      and (e.data["level"] > entry if long else e.data["level"] < entry)}, reverse=not long)
-    targets: list[float] = []
-    for level in levels:  # levels closer together than a quarter ATR are one target
-        if not targets or abs(level - targets[-1]) >= atr / 4:
-            targets.append(level)
     risk = abs(entry - stop)
+    targets: list[float] = []
+    for level in levels:  # pools too near to pay for the risk are skipped; close neighbours are one target
+        if abs(level - entry) >= config.MIN_RISK_REWARD * risk and (
+                not targets or abs(level - targets[-1]) >= atr / 4):
+            targets.append(level)
     quantity, risk_amount = calculate_position_size(
         capital if capital is not None else config.ACCOUNT_CAPITAL,
         risk_pct if risk_pct is not None else config.RISK_PER_TRADE_PERCENT, entry, stop)

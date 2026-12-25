@@ -17,7 +17,7 @@ from nifty_swing_bot.debate import market_data
 from nifty_swing_bot.debate.agents import (
     BEARISH, BULLISH, AgentError, ClaudeEngine, RulesEngine, parse_draft, snapshot_prompt,
 )
-from nifty_swing_bot.debate.evidence import build_snapshot, reflect
+from nifty_swing_bot.debate.evidence import _Builder, _relative_strength, build_snapshot, reflect
 from nifty_swing_bot.debate.models import (
     Claim, DraftAnswer, DraftChallenge, DraftJudgment, DraftReport, Evidence, InstrumentError, MarketDataError,
     Snapshot, Unavailable,
@@ -283,7 +283,8 @@ D = "2026-06-30T00:00:00+05:30"
 EARLIER = "2026-06-01T00:00:00+05:30"
 BULL_CASE = [("T", "trend", "bullish", "1W", {"trend": "bullish"}, D),
              ("S", "structure_break", "bullish", "1D", {}, D),
-             ("W", "liquidity_sweep", "bullish", "1D", {}, D)]
+             ("W", "liquidity_sweep", "bullish", "1D", {}, D),
+             ("RS", "relative_strength", "bullish", "1D", {}, D)]
 BEAR_CASE = [(i, c, "bearish", tf, {**d, **({"trend": "bearish"} if d else {})}, at) for i, c, _, tf, d, at in BULL_CASE]
 
 
@@ -298,11 +299,12 @@ def debate(tmp_path, monkeypatch, snapshot, engine=None):
 
 @pytest.mark.parametrize("evidence, last, stale, verdict, failed", [
     (BULL_CASE + [zone("bullish", 97, 99, True)], 100.0, False, "BUY", None),
-    (BEAR_CASE + [zone("bearish", 101, 103, True)], 100.0, False, "SELL", None),
+    (BEAR_CASE + [zone("bearish", 101, 103, True)], 100.0, False, "NO TRADE", "This side is one the rules trade"),
+    (BULL_CASE[:3] + [zone("bullish", 97, 99, True)], 100.0, False, "NO TRADE", "The stock is stronger than the NIFTY 50"),
     (BULL_CASE + [zone("bullish", 97, 99, False)], 100.0, False, "WAIT", None),
     (BULL_CASE, 100.0, False, "NO TRADE", "The entry is verified"),
     (BULL_CASE + [zone("bullish", 97, 99, True)], 100.0, True, "NO TRADE", "Prices are current"),
-    (BULL_CASE + [zone("bullish", 105, 106, True)], 107.0, False, "NO TRADE", "Risk/reward is at least 1:2"),
+    (BULL_CASE + [zone("bullish", 107, 108, True)], 109.0, False, "NO TRADE", "Risk/reward is at least 1:2"),
     (BULL_CASE + [zone("bullish", 80, 82, False)], 100.0, False, "NO TRADE", "The entry is within reach"),
     (BULL_CASE + [(i + "x", *rest) for i, *rest in BEAR_CASE], 100.0, False, "NO TRADE", "One side is clearly stronger"),
     ([], 100.0, False, "NO TRADE", "One side is clearly stronger"),
@@ -318,9 +320,25 @@ def test_verdicts(tmp_path, monkeypatch, evidence, last, stale, verdict, failed)
 def test_plan_levels():
     s = world(BULL_CASE + [zone("bullish", 97, 99, True)])
     plan = build_plan(rules(BULLISH, s), s, capital=100_000, risk_pct=1)
-    # zone low 97 less 0.2 ATR; one ATR below the entry would be 98
-    assert (plan.entry, plan.stop_loss, plan.target_1, plan.target_2) == (100.0, 96.6, 110.0, 120.0)
-    assert plan.risk_reward == 2.94 and plan.quantity == int(1000 / 3.4)
+    # three ATR below the entry; the pool at 110 is under twice that risk away, so it is skipped
+    assert (plan.entry, plan.stop_loss, plan.target_1, plan.target_2) == (100.0, 94.0, 120.0, None)
+    assert plan.risk_reward == 3.33 and plan.quantity == int(1000 / 6)
+
+
+@pytest.mark.parametrize("last, side", [(150.0, "bullish"), (100.0, "neutral"), (60.0, "bearish")])
+def test_relative_strength_skips_the_latest_month(last, side):
+    days = pd.bdate_range("2025-01-01", periods=300, tz=TZ)
+    nifty = pd.DataFrame({"close": 100.0}, index=days)
+    stock = nifty.copy()
+    stock.iloc[-100:-21, 0] = last  # 50% ahead, level, or 40% behind
+    stock.iloc[-21:, 0] = 1.0  # a crash in the latest month must not count
+    b = _Builder("test")
+    _relative_strength(b, stock, nifty)
+    assert [e.side for e in b.items] == [side]
+    b = _Builder("test")
+    _relative_strength(b, stock, nifty.iloc[:-1])  # dates that do not match give nothing
+    _relative_strength(b, stock.iloc[-200:], nifty)
+    assert b.items == []
 
 
 def test_overtaken_claim_is_conceded(tmp_path, monkeypatch):
@@ -430,6 +448,14 @@ def test_provider_retries_server_errors_then_sorts_candles():
     assert list(df["close"]) == [1, 2] and str(df.index.tz) == TZ
     url, headers = session.requests[-1]
     assert "NSE_INDEX%7CNifty%2050" in url and headers["Authorization"] == "Bearer tok"
+
+
+def test_daily_candles_get_one_row_per_day():
+    rows = [["2015-12-31T09:15:00+05:30", 1, 3, 1, 2, 10, 0], ["2015-12-31T00:00:00+05:30", 1, 3, 1, 2, 10, 0],
+            ["2015-12-30T09:15:00+05:30", 1, 2, 1, 1, 10, 0]]
+    client = market_data.UpstoxMarketData("", FakeSession((200, {"status": "success", "data": {"candles": rows}})))
+    df = client.daily(market_data.INDICES["NIFTY"], dt.date(2015, 12, 1), dt.date(2015, 12, 31))
+    assert [str(t) for t in df.index] == ["2015-12-30 00:00:00+05:30", "2015-12-31 00:00:00+05:30"]
 
 
 def test_provider_does_not_retry_a_refusal():

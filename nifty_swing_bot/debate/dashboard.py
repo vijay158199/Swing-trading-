@@ -13,7 +13,7 @@ from nifty_swing_bot.debate import agents, decision, market_data, specialists
 from nifty_swing_bot.debate.backtest import (
     COST_PCT, MAX_HOLDING, CachedMarketData, replay, simulate, summarise,
 )
-from nifty_swing_bot.debate.evidence import UNAVAILABLE, completed_daily
+from nifty_swing_bot.debate.evidence import STRENGTH_MARGIN, UNAVAILABLE, completed_daily
 from nifty_swing_bot.debate.models import DebateResult, InstrumentError, MarketDataError, Snapshot
 from nifty_swing_bot.debate.orchestrator import run_debate
 from nifty_swing_bot.debate.page import RULES_TRACK_RECORD, show_result
@@ -371,6 +371,8 @@ def agent_settings() -> None:
         {"Check": "Minimum risk/reward to target 1", "Value": f"1:{config.MIN_RISK_REWARD:g}"},
         {"Check": "Furthest entry from the last close", "Value": f"{decision.MAX_ENTRY_DISTANCE_ATR:g} ATR"},
         {"Check": "Tightest stop-loss", "Value": f"{specialists.MIN_STOP_ATR:g} ATR"},
+        {"Check": "Sides that can be traded", "Value": "BUY only; a bearish case becomes NO TRADE"},
+        {"Check": "12-month lead over the NIFTY 50 a stock needs", "Value": f"{STRENGTH_MARGIN:.0%}"},
         {"Check": "Highest confidence on price data alone", "Value": str(decision.MAX_CONFIDENCE_PRICE_ONLY)}])
 
 

@@ -117,7 +117,9 @@ The **Agent Debate** page freezes one market snapshot and runs four rounds on it
 
 The verdict comes from the coded checks in `debate/decision.py`: current
 prices, a clear winner, a verified entry within reach, no specialist against
-it, and risk/reward of at least 1:2. Failing any check, or an agent failing in
+it, a stop at least 3 ATR away, and risk/reward of at least 1:2. Only BUY can be
+traded, and a stock must lead the NIFTY 50 by 10 points over 12 months, leaving
+out the latest month. Failing any check, or an agent failing in
 any round, means NO TRADE. If only the entry trigger is missing, it is WAIT. A
 Claude judge can make the verdict more cautious, never less. Nothing places an
 order.
@@ -138,10 +140,14 @@ order.
   per run. Claude Opus 5.6 needs 30-day data retention on the API account.
 - **Confidence** is the share of weighted evidence on that side. It is not a
   probability of profit.
-- **Track record.** The rule-based BUY and SELL verdicts lost money when
-  replayed from December 2023 to December 2026: 325 trades, 21.5% winners,
-  -0.36R per trade after costs, against -0.14R for random entries. Treat them
-  as research, not signals. Claude's verdicts have not been backtested.
+- **Track record.** No edge is proven. The rules were chosen on 2012 to 2018
+  prices and checked on 2019 to 2022 (62 trades, +0.41R each, but 0.14R worse
+  than the average stock bought the same day). Replayed once from December 2023
+  to December 2026 they made 32 trades: 31% winners, -0.13R each after costs
+  (95% range -0.60R to +0.42R), against -0.05R for random entries. The first
+  rule set lost 0.36R a trade over 325 trades. Those three years have now been
+  used twice, so a further rule change needs new prices to test it. Claude's
+  verdicts have not been backtested.
 - **Audit.** Each run is saved in SQLite (`debate_runs`, `debate_reports`,
   `debate_logs`) with its candles and a SHA-256 of the snapshot.
 - **Data terms.** Upstox allows its market data for your own private use only.

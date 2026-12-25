@@ -13,8 +13,8 @@ from nifty_swing_bot.debate.models import (
 from nifty_swing_bot.debate.orchestrator import run_debate
 
 # Backtest of all 55 symbols, 25 Dec 2023 to 24 Dec 2026. Update it whenever the rules change.
-RULES_TRACK_RECORD = ("Rule-based BUY and SELL verdicts lost money in a three-year backtest: 325 trades, "
-                      "21.5% winners, an average loss of 0.36 of the amount risked. Do not trade on them alone.")
+RULES_TRACK_RECORD = ("Rule-based BUY verdicts have no proven edge. In a three-year backtest, 32 trades had 31% winners "
+                      "and lost 0.13 of the amount risked on average, after costs. Do not trade on them alone.")
 VERDICT_BOX = {"BUY": st.success, "SELL": st.error, "WAIT": st.warning, "NO TRADE": st.info}
 
 
