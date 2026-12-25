@@ -89,14 +89,14 @@ def build_previous_period_levels(df: pd.DataFrame, timeframe: str) -> list[Liqui
         return []
 
     levels = []
-    for i in range(len(df)):
-        confirmed_at = df.index[i]
+    highs, lows = df["high"].to_numpy(), df["low"].to_numpy()
+    for i, confirmed_at in enumerate(df.index):
         levels.append(
             LiquidityLevel(
                 timeframe=timeframe,
                 level_type=f"PREV_{label}_HIGH",
                 side="BSL",
-                price=float(df["high"].iloc[i]),
+                price=float(highs[i]),
                 created_at=confirmed_at,
                 confirmed_at=confirmed_at,
                 star_rank=_rank(timeframe, "PREV_PERIOD"),
@@ -108,7 +108,7 @@ def build_previous_period_levels(df: pd.DataFrame, timeframe: str) -> list[Liqui
                 timeframe=timeframe,
                 level_type=f"PREV_{label}_LOW",
                 side="SSL",
-                price=float(df["low"].iloc[i]),
+                price=float(lows[i]),
                 created_at=confirmed_at,
                 confirmed_at=confirmed_at,
                 star_rank=_rank(timeframe, "PREV_PERIOD"),
@@ -203,22 +203,21 @@ def mark_sweeps(
     Mark each level in `pool` as swept the first time `price_df` trades
     through it *after* the level was confirmed. Mutates the levels in place.
     side="SSL" checks price_df["low"] trading below; side="BSL" checks
-    price_df["high"] trading above.
+    price_df["high"] trading above. `price_df` must be sorted by time.
     """
+    # Plain arrays: a debate backtest checks thousands of levels per run.
+    extremes = price_df["low" if side == "SSL" else "high"].to_numpy()
     for lvl in pool:
         if lvl.side != side or lvl.swept:
             continue
-        after = price_df[price_df.index > lvl.confirmed_at]
-        if after.empty:
-            continue
-        if side == "SSL":
-            breach = after[after["low"] < lvl.price]
-        else:
-            breach = after[after["high"] > lvl.price]
-        if not breach.empty:
+        start = price_df.index.searchsorted(lvl.confirmed_at, side="right")
+        after = extremes[start:]
+        breached = after < lvl.price if side == "SSL" else after > lvl.price
+        if breached.any():
+            first = start + int(breached.argmax())
             lvl.swept = True
-            lvl.swept_at = breach.index[0]
-            lvl.sweep_price = float(breach["low"].iloc[0] if side == "SSL" else breach["high"].iloc[0])
+            lvl.swept_at = price_df.index[first]
+            lvl.sweep_price = float(extremes[first])
 
 
 def nearest_unswept_ssl(

@@ -137,20 +137,39 @@ order.
   needs no key. `DEBATE_ENGINE=claude` needs `ANTHROPIC_API_KEY` and is billed
   per run. Claude Opus 5.6 needs 30-day data retention on the API account.
 - **Confidence** is the share of weighted evidence on that side. It is not a
-  probability of profit and has not been backtested.
+  probability of profit.
+- **Track record.** The rule-based BUY and SELL verdicts lost money when
+  replayed from December 2023 to December 2026: 325 trades, 21.5% winners,
+  -0.36R per trade after costs, against -0.14R for random entries. Treat them
+  as research, not signals. Claude's verdicts have not been backtested.
 - **Audit.** Each run is saved in SQLite (`debate_runs`, `debate_reports`,
   `debate_logs`) with its candles and a SHA-256 of the snapshot.
 - **Data terms.** Upstox allows its market data for your own private use only.
   Do not open this page to other people without a licensed data vendor.
 
+The pages around it:
+
+- **Debate Scanner** debates every symbol with the rule-based agents, lists the
+  verdicts, and shows the nearest liquidity pools for each symbol.
+- **Debate Watchlist** keeps your symbols with their latest verdict.
+- **Debate Performance** shows backtests and follows your saved BUY and SELL
+  verdicts. `python -m nifty_swing_bot.debate.backtest --years 3` replays every
+  symbol after each close; it takes about half an hour on four cores. The
+  results stay in your local database. `debate/backtest.py` states the trading rules.
+- **Agent Settings** chooses rules or Claude and overrides `.env`.
+- **Data Sources** tests the price source and lists what is not connected.
+
+History before an overnight price jump of 20% or more is left out, because it
+is almost always a demerger or split that the data does not adjust for.
+
 `DEBATE_LIVE=1 python -m pytest nifty_swing_bot/tests/test_debate_live.py`
-runs whole debates on real prices. No verdict has been backtested for profit.
+runs whole debates on real prices.
 
 ## Architecture
 
 ```
 nifty_swing_bot/
-├── app.py                 Streamlit dashboard (12 pages)
+├── app.py                 Streamlit dashboard (18 pages)
 ├── config.py               every threshold, single source of truth
 ├── data/                   EOD + intraday downloaders, cleaning/validation
 ├── debate/                 agent debate: evidence, agents, validation, audit

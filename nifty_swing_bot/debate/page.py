@@ -12,6 +12,9 @@ from nifty_swing_bot.debate.models import (
 )
 from nifty_swing_bot.debate.orchestrator import run_debate
 
+# Backtest of all 55 symbols, 25 Dec 2023 to 24 Dec 2026. Update it whenever the rules change.
+RULES_TRACK_RECORD = ("Rule-based BUY and SELL verdicts lost money in a three-year backtest: 325 trades, "
+                      "21.5% winners, an average loss of 0.36 of the amount risked. Do not trade on them alone.")
 VERDICT_BOX = {"BUY": st.success, "SELL": st.error, "WAIT": st.warning, "NO TRADE": st.info}
 
 
@@ -44,6 +47,8 @@ def _evidence(items: list[Evidence]) -> None:
 def _decision(d: Decision) -> None:
     st.markdown("### Final decision")
     VERDICT_BOX[d.verdict](f"**{d.verdict}**. Confidence {d.confidence}/100")
+    if d.engine == "rules" and d.verdict != "NO TRADE":
+        st.warning(RULES_TRACK_RECORD)
     st.write(d.explanation)
     st.write(f"**Market trend:** {d.market_trend}")
     if d.plan is None:
@@ -176,8 +181,11 @@ def render(capital: float, risk_pct: float) -> None:
             st.error(f"No analysis was made. {exc}")
 
     result = st.session_state.get("debate_result")
-    if result is None:
-        return
+    if result is not None:
+        show_result(result)
+
+
+def show_result(result: DebateResult) -> None:
     _header(result.snapshot)
     if result.status != "complete":
         st.error(f"The debate is {result.status}: an agent failed, so no trade is allowed.")

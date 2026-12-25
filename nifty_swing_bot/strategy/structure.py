@@ -69,6 +69,7 @@ def find_bullish_structure_break(
     timeframe: str,
     is_mss_context: bool = False,
     max_bars_ahead: int = 30,
+    flagged: pd.DataFrame | None = None,
 ) -> StructureEvent | None:
     """
     Find the first confirmed break above the nearest swing high that was
@@ -76,7 +77,8 @@ def find_bullish_structure_break(
     signals this break is being evaluated in a post-sweep context
     (`is_mss_context=True`, Section 3's SSL sweep -> MSS chain); otherwise
     classified as CHOCH (trend reversal) or BOS (trend continuation) purely
-    from prior market structure.
+    from prior market structure. Pass `flagged` (compute_displacement_flags(df))
+    when checking many swings on one frame.
     """
     candidate_highs = [s for s in swings if s.kind == "high" and s.confirmed_at <= after_time]
     if not candidate_highs:
@@ -93,7 +95,7 @@ def find_bullish_structure_break(
     ts = breaks.index[0]
     close_price = float(breaks["close"].iloc[0])
 
-    flagged = compute_displacement_flags(df)
+    flagged = compute_displacement_flags(df) if flagged is None else flagged
     displacement_confirmed = bool(flagged.loc[ts, "is_displacement"]) if ts in flagged.index else False
 
     prev_structure = classify_structure(swings, after_time)

@@ -77,17 +77,16 @@ def mark_fvg_taps_and_fills(fvgs: list[FVG], df: pd.DataFrame) -> None:
     """Mutates each FVG: records the first time price re-enters the gap
     (tap) and whether the gap was later fully filled (price traded through
     the low of the gap), using only bars strictly after `created_at`."""
+    lows = df["low"].to_numpy()
     for gap in fvgs:
-        after = df[df.index > gap.created_at]
-        if after.empty:
-            continue
-        touched = after[after["low"] <= gap.high]
-        if not touched.empty:
-            gap.tap_time = touched.index[0]
-        filled = after[after["low"] <= gap.low]
-        if not filled.empty:
+        start = df.index.searchsorted(gap.created_at, side="right")
+        touched = lows[start:] <= gap.high
+        if touched.any():
+            gap.tap_time = df.index[start + int(touched.argmax())]
+        filled = lows[start:] <= gap.low
+        if filled.any():
             gap.filled = True
-            gap.filled_at = filled.index[0]
+            gap.filled_at = df.index[start + int(filled.argmax())]
 
 
 def unfilled_fvgs_confirmed_by(fvgs: list[FVG], as_of: pd.Timestamp) -> list[FVG]:

@@ -30,12 +30,18 @@ from nifty_swing_bot.debate.store import RunStore
 from nifty_swing_bot.debate.validation import check_statement, text_problems, validate
 
 
+def engine_from(store: RunStore) -> Engine:
+    """The engine chosen on the Agent Settings page, else in .env, else rules."""
+    chosen = store.settings()
+    return make_engine(chosen["engine"], chosen["model"], chosen["effort"])
+
+
 class Orchestrator:
     def __init__(self, engine: Engine | None = None, provider=None, store: RunStore | None = None,
                  max_attempts: int = 2, timeout: float = 240.0):
-        self.engine = engine or make_engine()
-        self.provider = provider or UpstoxMarketData()
         self.store = store or RunStore()
+        self.engine = engine or engine_from(self.store)
+        self.provider = provider or UpstoxMarketData()
         self.max_attempts = max_attempts
         self.timeout = timeout
 
@@ -202,6 +208,7 @@ class Orchestrator:
                        f"{sum(x.outcome == 'defended' for x in challenges)} of {len(challenges)} defended")
 
 
-def run_debate(symbol: str, exchange: str = "NSE", **kwargs) -> DebateResult:
+def run_debate(symbol: str, exchange: str = "NSE", provider=None, engine: Engine | None = None,
+               **kwargs) -> DebateResult:
     """Blocking entry point for the dashboard and scripts."""
-    return asyncio.run(Orchestrator().run(symbol, exchange, **kwargs))
+    return asyncio.run(Orchestrator(engine, provider).run(symbol, exchange, **kwargs))

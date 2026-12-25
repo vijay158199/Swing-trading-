@@ -34,6 +34,7 @@ VOLUME_BARS = 20
 VOLUME_RATIO_THRESHOLD = 1.2
 ENTRY_WINDOW = 3        # daily candles after a retest in which an entry may still trigger
 TARGET_LEVELS = 3
+PRICE_JUMP = 0.20       # an overnight move this large is almost always an unadjusted demerger or split
 GOLDEN_RATIO = 0.618
 TF_NAME = {"1W": "weekly", "1D": "daily", "15m": "15-minute"}
 
@@ -55,6 +56,10 @@ def reflect(df: pd.DataFrame) -> tuple[pd.DataFrame, float]:
     out["open"], out["close"] = pivot - df["open"], pivot - df["close"]
     out["high"], out["low"] = pivot - df["low"], pivot - df["high"]
     return out, pivot
+
+
+def is_price_jump(daily: pd.DataFrame) -> pd.Series:
+    return (daily["open"] / daily["close"].shift() - 1).abs() >= PRICE_JUMP
 
 
 def completed_daily(df: pd.DataFrame, as_of: pd.Timestamp) -> pd.DataFrame:
@@ -88,12 +93,12 @@ class _Builder:
         ))
 
 
-def _structure_breaks(df: pd.DataFrame, swings: list, tf: str) -> list:
+def _structure_breaks(df: pd.DataFrame, swings: list, tf: str, flags: pd.DataFrame) -> list:
     """Every distinct upward structure break off the recent swing highs."""
     highs = [s for s in swings if s.kind == "high"][-STRUCTURE_SWINGS:]
     events = {}
     for s in highs:
-        event = find_bullish_structure_break(df, swings, s.confirmed_at, tf)
+        event = find_bullish_structure_break(df, swings, s.confirmed_at, tf, flagged=flags)
         if event:
             events[(event.timestamp, event.broken_price)] = event
     return sorted(events.values(), key=lambda e: e.timestamp)
@@ -127,7 +132,8 @@ def _directional(b: _Builder, df: pd.DataFrame, tf: str, side: str, daily: pd.Da
 
     name, letter = TF_NAME[tf], tf[-1].upper()
     swings = detect_swings(frame, tf)
-    breaks = _structure_breaks(frame, swings, tf)
+    flags = displacement.compute_displacement_flags(frame)
+    breaks = _structure_breaks(frame, swings, tf, flags)
     last = float(df["close"].iloc[-1])
 
     if breaks:
@@ -141,7 +147,6 @@ def _directional(b: _Builder, df: pd.DataFrame, tf: str, side: str, daily: pd.Da
               {"event": ev.event_type, "level": level, "close": close,
                "displacement": ev.displacement_confirmed}, ev.timestamp)
 
-    flags = displacement.compute_displacement_flags(frame)
     events = [
         displacement.DisplacementEvent(
             timeframe=tf, index=i, bar_time=frame.index[i],
@@ -354,7 +359,13 @@ def build_snapshot(provider, instrument: Instrument, as_of: pd.Timestamp,
         cleaned, report = clean_ohlcv(provider.daily(inst, start, end), inst.symbol, "1D")
         if not report.is_clean:
             notes.append(report.summary())
-        return completed_daily(cleaned, as_of)
+        done = completed_daily(cleaned, as_of)
+        jumps = done.index[is_price_jump(done)]
+        if len(jumps):
+            notes.append(f"{inst.symbol}: history before {jumps[-1].date()} was left out. The price jumped "
+                         "overnight that day, which looks like an unadjusted corporate action.")
+            done = done[done.index >= jumps[-1]]
+        return done
 
     daily = load_daily(instrument)
     if len(daily) < MIN_BARS:

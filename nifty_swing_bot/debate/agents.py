@@ -378,25 +378,25 @@ class ClaudeEngine:
         return "".join(b.text for b in message.content if b.type == "text")
 
     @staticmethod
-    def _system(role: AgentRole) -> str:
+    def system_prompt(role: AgentRole) -> str:
         return SYSTEM.format(name=role.name, brief=role.brief, side=role.side, opponent=role.opponent)
 
     async def analyse(self, role: AgentRole, snapshot: Snapshot) -> DraftReport:
         return parse_draft(await self._ask(
-            self._system(role), snapshot, REPORT_TASK.format(side=role.side), REPORT_SCHEMA))
+            self.system_prompt(role), snapshot, REPORT_TASK.format(side=role.side), REPORT_SCHEMA))
 
     async def challenge(self, role: AgentRole, snapshot: Snapshot,
                         opponent: AgentReport) -> list[DraftChallenge]:
         task = CHALLENGE_TASK.format(opponent=role.opponent, side=role.side, limit=MAX_CHALLENGES,
                                      claims=_claims_text(opponent))
-        return parse(await self._ask(self._system(role), snapshot, task, CHALLENGE_SCHEMA),
+        return parse(await self._ask(self.system_prompt(role), snapshot, task, CHALLENGE_SCHEMA),
                      lambda raw: [DraftChallenge(**c) for c in raw["challenges"]])
 
     async def answer(self, role: AgentRole, snapshot: Snapshot, own: AgentReport,
                      challenges: list[Exchange]) -> list[DraftAnswer]:
         task = ANSWER_TASK.format(opponent=role.opponent, side=role.side,
                                   challenges=_exchanges_text(challenges, {c.id: c.text for c in own.claims}))
-        return parse(await self._ask(self._system(role), snapshot, task, ANSWER_SCHEMA),
+        return parse(await self._ask(self.system_prompt(role), snapshot, task, ANSWER_SCHEMA),
                      lambda raw: [DraftAnswer(**a) for a in raw["answers"]])
 
     async def judge(self, snapshot: Snapshot, bullish: AgentReport, bearish: AgentReport,
@@ -418,10 +418,10 @@ class ClaudeEngine:
                      lambda raw: DraftJudgment(**raw))
 
 
-def make_engine(name: str | None = None) -> Engine:
+def make_engine(name: str | None = None, model: str | None = None, effort: str | None = None) -> Engine:
     name = name or os.environ.get("DEBATE_ENGINE", "rules")
     if name == "rules":
         return RulesEngine()
     if name == "claude":
-        return ClaudeEngine()
+        return ClaudeEngine(model, effort)
     raise ValueError(f"Unknown DEBATE_ENGINE {name!r}; use 'rules' or 'claude'.")

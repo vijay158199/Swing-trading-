@@ -31,6 +31,7 @@ from nifty_swing_bot.data.cleaner import clean_ohlcv
 from nifty_swing_bot.data.downloader import DataUnavailableError, get_multi_timeframe_eod
 from nifty_swing_bot.data.intraday_downloader import IntradayUnavailableError, get_multi_timeframe_intraday
 from nifty_swing_bot.data.nifty50 import get_nifty50_symbols
+from nifty_swing_bot.debate import dashboard as debate_dashboard
 from nifty_swing_bot.debate import page as debate_page
 from nifty_swing_bot.live.monitor import LiveMonitor, gap_status_display
 from nifty_swing_bot.strategy.signal_engine import evaluate_symbol, format_signal_text
@@ -41,7 +42,8 @@ PAGES = [
     "Overview", "NIFTY 50 Scanner", "Liquidity Scanner", "Top A+ Setups",
     "Selected Stock", "Backtesting", "Gap Analysis", "Live Monitor",
     "Trade History", "Charts/Screenshots", "Risk Management", "Settings",
-    "Agent Debate",
+    "Agent Debate", "Debate Scanner", "Debate Watchlist", "Debate Performance",
+    "Agent Settings", "Data Sources",
 ]
 
 
@@ -129,6 +131,7 @@ def page_overview():
         "(Section 2A). Monthly/Weekly/Daily always run on EOD data regardless."
         % config.INTRADAY_DATA_SOURCE
     )
+    debate_dashboard.latest_verdicts()
 
 
 def page_scanner(capital, risk_pct):
@@ -439,6 +442,16 @@ def main():
         page_settings()
     elif page == "Agent Debate":
         debate_page.render(capital, risk_pct)
+    elif page == "Debate Scanner":
+        debate_dashboard.scanner(capital, risk_pct)
+    elif page == "Debate Watchlist":
+        debate_dashboard.watchlist(capital, risk_pct)
+    elif page == "Debate Performance":
+        debate_dashboard.performance()
+    elif page == "Agent Settings":
+        debate_dashboard.agent_settings()
+    elif page == "Data Sources":
+        debate_dashboard.data_sources()
 
 
 if __name__ == "__main__":
