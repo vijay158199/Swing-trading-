@@ -42,8 +42,8 @@ def _known_numbers(items: list[Evidence]) -> list[float]:
     return known
 
 
-def unsupported_numbers(text: str, items: list[Evidence]) -> list[float]:
-    known = _known_numbers(items)
+def unsupported_numbers(text: str, items: list[Evidence], extra: list[float] = ()) -> list[float]:
+    known = [*_known_numbers(items), *extra]
     return [n for n in _numbers(text)
             if not any(abs(n - k) <= max(abs(k) * TOLERANCE, 0.005) for k in known)]
 
@@ -54,9 +54,11 @@ def unavailable_topics(text: str, snapshot: Snapshot) -> list[str]:
             if topic in missing and re.search(pattern, text, re.IGNORECASE)]
 
 
-def _text_problems(text: str, items: list[Evidence], snapshot: Snapshot, label: str) -> list[str]:
+def text_problems(text: str, items: list[Evidence], snapshot: Snapshot, label: str,
+                  extra: list[float] = ()) -> list[str]:
+    """`extra` holds computed figures, such as a stop-loss, that are not evidence but may be quoted."""
     problems = []
-    numbers = unsupported_numbers(text, items)
+    numbers = unsupported_numbers(text, items, extra)
     if numbers:
         problems.append(f"{label} states numbers that are not in the evidence: "
                         + ", ".join(f"{n:g}" for n in numbers))
@@ -66,23 +68,28 @@ def _text_problems(text: str, items: list[Evidence], snapshot: Snapshot, label: 
     return problems
 
 
-def check_claim(claim: Claim, side: str, snapshot: Snapshot) -> tuple[list[Evidence], list[str]]:
+def check_statement(text: str, evidence_ids: list[str], side: str, snapshot: Snapshot,
+                    context: list[Evidence] = (), label: str = "claim") -> tuple[list[Evidence], list[str]]:
+    """`context` is evidence the text may quote without citing, such as the claim it answers."""
     index = snapshot.by_id()
-    unknown = [i for i in claim.evidence_ids if i not in index]
-    if not claim.evidence_ids:
+    unknown = [i for i in evidence_ids if i not in index]
+    if not evidence_ids:
         return [], ["cites no evidence"]
     if unknown:
         return [], [f"cites evidence that does not exist: {', '.join(unknown)}"]
+    cited = [index[i] for i in evidence_ids]
+    problems = [] if any(e.side == side for e in cited) else [f"cites no {side} evidence"]
+    return cited, problems + text_problems(text, [*cited, *context], snapshot, label)
 
-    cited = [index[i] for i in claim.evidence_ids]
-    problems = []
-    if not any(e.side == side for e in cited):
-        problems.append(f"cites no {side} evidence")
-    problems += _text_problems(claim.text, cited, snapshot, "claim")
+
+def check_claim(claim: Claim, side: str, snapshot: Snapshot) -> tuple[list[Evidence], list[str]]:
+    cited, problems = check_statement(claim.text, claim.evidence_ids, side, snapshot)
+    if not cited:
+        return cited, problems
     if not claim.counterargument.strip():
         problems.append("has no counterargument")
     else:
-        problems += _text_problems(claim.counterargument, snapshot.evidence, snapshot, "counterargument")
+        problems += text_problems(claim.counterargument, snapshot.evidence, snapshot, "counterargument")
     return cited, problems
 
 
@@ -91,9 +98,9 @@ def _entry_zone(draft: DraftReport, side: str, snapshot: Snapshot,
     if draft.entry_evidence_id is None:
         return None
     ev = snapshot.by_id().get(draft.entry_evidence_id)
-    if ev is None or ev.category not in ZONE_CATEGORIES or ev.side != side:
+    if ev is None or ev.category not in ZONE_CATEGORIES or ev.side != side or ev.timeframe == "15m":
         admissions.append("The proposed entry was removed: it is not a verified "
-                          f"{side} order block or fair value gap.")
+                          f"daily or weekly {side} order block or fair value gap.")
         return None
     return EntryZone(ev.data["low"], ev.data["high"], ev.id, ev.timeframe)
 
@@ -106,7 +113,8 @@ def validate(draft: DraftReport, agent: str, side: str, engine: str,
         if problems:
             rejected.append(RejectedClaim(claim.text, claim.evidence_ids, problems))
         else:
-            accepted.append(ValidatedClaim(claim.text, claim.confidence, claim.counterargument, cited))
+            accepted.append(ValidatedClaim(claim.text, claim.confidence, claim.counterargument, cited,
+                                           id=f"{side[:4].upper()}-{len(accepted) + 1}"))
 
     admissions = []
     for text in draft.admissions:
@@ -119,7 +127,7 @@ def validate(draft: DraftReport, agent: str, side: str, engine: str,
     def clean(text: str | None, label: str) -> str | None:
         if not text:
             return None
-        problems = _text_problems(text, snapshot.evidence, snapshot, label)
+        problems = text_problems(text, snapshot.evidence, snapshot, label)
         if problems:
             rejected.append(RejectedClaim(text, [], problems))
             return None

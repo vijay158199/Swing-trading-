@@ -109,6 +109,7 @@ class ValidatedClaim:
     confidence: Confidence
     counterargument: str
     evidence: list[Evidence]
+    id: str = ""                # BULL-1, BEAR-2; how the later rounds refer to it
 
 
 @dataclass
@@ -147,13 +148,102 @@ class AgentReport:
 
 
 @dataclass
-class RoundOneResult:
+class DraftChallenge:
+    claim_id: str
+    text: str
+    evidence_ids: list[str]
+
+
+@dataclass
+class DraftAnswer:
+    challenge_id: str
+    outcome: Literal["defended", "conceded"]
+    text: str
+    evidence_ids: list[str]
+
+
+@dataclass
+class DraftJudgment:
+    verdict: str
+    confidence: int
+    explanation: str
+
+
+@dataclass
+class Exchange:
+    """One challenge from round 2 and its answer from round 3."""
+
+    id: str
+    claim_id: str
+    challenger: str
+    defender: str
+    challenge: str
+    challenge_evidence: list[Evidence]
+    outcome: Literal["open", "defended", "conceded"] = "open"
+    answer: str = ""
+    answer_evidence: list[Evidence] = field(default_factory=list)
+
+
+@dataclass
+class SpecialistReport:
+    agent: str
+    status: Literal["ok", "partial", "unavailable"]
+    lean: Literal["bullish", "bearish", "neutral", "none"]
+    summary: str
+    findings: list[Evidence]
+    missing: list[str]
+
+
+@dataclass
+class TradePlan:
+    side: Side
+    zone: EntryZone
+    triggered: bool             # price returned to the zone and a later candle left it
+    entry: float
+    distance_atr: float         # from the last close to the entry, in daily ATRs
+    stop_loss: float
+    target_1: float | None
+    target_2: float | None
+    risk_reward: float | None   # to target 1
+    quantity: int | None        # None for an index, which cannot be bought directly
+    risk_amount: float
+    invalidation: str
+
+
+@dataclass
+class Gate:
+    name: str
+    passed: bool
+    detail: str
+
+
+@dataclass
+class Decision:
+    verdict: Literal["BUY", "SELL", "WAIT", "NO TRADE"]
+    side: Side
+    confidence: int
+    market_trend: str
+    plan: TradePlan | None      # None is shown as NO ENTRY
+    gates: list[Gate]
+    explanation: str
+    strongest_bullish: str | None
+    strongest_bearish: str | None
+    successfully_challenged: list[str]
+    unresolved_risks: list[str]
+    engine: str
+
+
+@dataclass
+class DebateResult:
     run_id: str
     status: Literal["complete", "partial", "failed"]
     snapshot: Snapshot
     snapshot_sha256: str
     bullish: AgentReport
     bearish: AgentReport
+    specialists: list[SpecialistReport]
+    exchanges: list[Exchange]
+    decision: Decision
 
     def as_dict(self) -> dict:
         return asdict(self)

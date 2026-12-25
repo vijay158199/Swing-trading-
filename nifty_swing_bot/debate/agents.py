@@ -1,8 +1,8 @@
 """The Bullish and Bearish analysts, and the two engines that can run them.
 
 `rules` ranks the evidence with fixed weights and needs no key. `claude` asks
-a Claude model to argue the case. Both return the same draft and go through
-the same validation.
+a Claude model to argue the case. Both return the same drafts and go through
+the same validation in every round.
 """
 
 from __future__ import annotations
@@ -12,7 +12,10 @@ import os
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
-from nifty_swing_bot.debate.models import Claim, DraftReport, Evidence, Snapshot
+from nifty_swing_bot.debate.models import (
+    AgentReport, Claim, Decision, DraftAnswer, DraftChallenge, DraftJudgment, DraftReport, Evidence,
+    Exchange, Snapshot, SpecialistReport,
+)
 from nifty_swing_bot.debate.validation import ZONE_CATEGORIES
 
 
@@ -48,13 +51,25 @@ class Engine(Protocol):
 
     async def analyse(self, role: AgentRole, snapshot: Snapshot) -> DraftReport: ...
 
+    async def challenge(self, role: AgentRole, snapshot: Snapshot,
+                        opponent: AgentReport) -> list[DraftChallenge]: ...
+
+    async def answer(self, role: AgentRole, snapshot: Snapshot, own: AgentReport,
+                     challenges: list[Exchange]) -> list[DraftAnswer]: ...
+
+    async def judge(self, snapshot: Snapshot, bullish: AgentReport, bearish: AgentReport,
+                    specialists: list[SpecialistReport], exchanges: list[Exchange],
+                    proposal: Decision) -> DraftJudgment | None: ...
+
 
 # ------------------------------------------------------------------ rules
 TIMEFRAME_WEIGHT = {"1W": 3.0, "1D": 2.0, "15m": 1.0}
 CATEGORY_WEIGHT = {
     "trend": 3.0, "structure_break": 3.0, "liquidity_sweep": 2.0, "market_context": 2.0,
-    "ema": 1.5, "volume": 1.5, "premium_discount": 1.0, "order_block": 0.5, "fvg": 0.5,
+    "ema": 1.5, "volume": 1.5, "macd": 1.0, "rsi": 1.0, "vwap": 1.0, "premium_discount": 1.0,
+    "order_block": 0.5, "fvg": 0.5,
 }
+MAX_CHALLENGES = 3
 MAX_CLAIMS = 6
 MAX_CONFIDENCE = 85
 SUPPORTED_SHARE, WEAK_SHARE = 0.55, 0.35
@@ -138,26 +153,103 @@ class RulesEngine:
             invalidation=invalidation, admissions=admissions,
         )
 
+    async def challenge(self, role: AgentRole, snapshot: Snapshot,
+                        opponent: AgentReport) -> list[DraftChallenge]:
+        """Answer the opponent's strongest claims with the most relevant evidence on this side."""
+        weights = weigh(snapshot)
+        unused = [e for e in snapshot.evidence if e.side == role.side and weights[e.id]]
+        targets = sorted(opponent.claims, key=lambda c: -sum(weights[e.id] for e in c.evidence))
+        out = []
+        for claim in targets[:MAX_CHALLENGES]:
+            frames = {e.timeframe for e in claim.evidence}
+            kinds = {(e.category, e.timeframe) for e in claim.evidence}
+            related = [e for e in unused if e.timeframe in frames]
+            if not related:
+                continue
+            best = max(related, key=lambda e: ((e.category, e.timeframe) in kinds, weights[e.id]))
+            unused.remove(best)
+            out.append(DraftChallenge(claim.id, f"This does not account for: {best.statement}", [best.id]))
+        return out
+
+    async def answer(self, role: AgentRole, snapshot: Snapshot, own: AgentReport,
+                     challenges: list[Exchange]) -> list[DraftAnswer]:
+        weights = weigh(snapshot)
+        claims = {c.id: c for c in own.claims}
+        out = []
+        for ch in challenges:
+            cited = claims[ch.claim_id].evidence
+            against = sum(weights[e.id] for e in ch.challenge_evidence)
+            cited_ids = {e.id for e in cited}
+            frames = {e.timeframe for e in cited}
+            backing = max((e for e in snapshot.evidence if e.side == role.side and weights[e.id]
+                           and e.timeframe in frames and e.id not in cited_ids),
+                          key=lambda e: weights[e.id], default=None)
+            support = sum(weights[e.id] for e in cited) + (weights[backing.id] if backing else 0)
+            overtaken = any(c.category == o.category in ("structure_break", "liquidity_sweep")
+                            and c.timeframe == o.timeframe and o.observed_at > c.observed_at
+                            for c in cited for o in ch.challenge_evidence)
+            if overtaken or support <= against:
+                why = "it happened later" if overtaken else "it outweighs the support for this claim"
+                out.append(DraftAnswer(ch.id, "conceded", f"The point stands: {why}.", []))
+            else:
+                proof = backing or cited[0]
+                out.append(DraftAnswer(ch.id, "defended", f"The claim still has support: {proof.statement}",
+                                       [proof.id]))
+        return out
+
+    async def judge(self, snapshot, bullish, bearish, specialists, exchanges, proposal) -> None:
+        """The coded decision stands as it is."""
+        return None
+
 
 # ----------------------------------------------------------------- Claude
 SYSTEM = """\
 You are the {name} on an Indian equity research desk. {brief}
 
-You work alone. A {opponent} analyst is studying the same snapshot, and a decision maker will compare
-both reports. You have not seen the other report.
-
-The snapshot in the user message is everything that is known. It was computed from exchange candles.
-- Cite evidence ids for every claim, including at least one {side} item. Claims that cite nothing are discarded.
-- Copy numbers exactly from the evidence you cite. A claim with any other number is discarded, so do not
-  calculate new levels, percentages or ratios.
+You debate a {opponent} analyst over one snapshot, and a decision maker judges the result. The
+snapshot is everything that is known. It was computed from exchange candles.
+- Cite evidence ids, including at least one {side} item, for everything you assert. Statements that
+  cite nothing are discarded.
+- Copy numbers exactly from the evidence you cite. A statement with any other number is discarded, so
+  do not calculate new levels, percentages or ratios.
 - The "unavailable" list names data that nobody supplied. Do not argue from it, and do not infer who is
   buying or selling: volume here is total traded volume.
+- Being right matters more than winning. Concede what the evidence does not support."""
+
+REPORT_TASK = """\
+Round 1. Write your report. You have not seen the other analyst's report.
 - For each claim, state the best counterargument from the snapshot.
-- Set entry_evidence_id to a {side} order block or fair value gap, or null when the case is not good
-  enough to enter. Null is a normal answer.
+- Set entry_evidence_id to a weekly or daily {side} order block or fair value gap, or null when the case
+  is not good enough to enter. Null is a normal answer.
 - Say in admissions where the evidence does not support your side. If the {side} case is poor, set the
   stance to weak or not_supported.
 - confidence is 0 to 100: how well the evidence supports a {side} trade, not how strongly you argue."""
+
+CHALLENGE_TASK = """\
+Round 2. These are the {opponent} analyst's accepted claims:
+{claims}
+
+Challenge up to {limit} of the strongest, each with {side} evidence that contradicts or weakens it. Skip
+a claim that you cannot fault; an empty list is allowed."""
+
+ANSWER_TASK = """\
+Round 3. These are your accepted claims and the {opponent} analyst's challenges to them:
+{challenges}
+
+Answer every challenge once. Use "defended" only when {side} evidence supports the claim despite the
+challenge, and cite it. Otherwise use "conceded", with no evidence ids needed."""
+
+JUDGE_SYSTEM = """\
+You are the Final Decision Maker on an Indian equity research desk. Judge a debate between a Bullish and
+a Bearish analyst using the snapshot, five specialist reports and the exchanges.
+
+Coded risk checks have already produced a proposed verdict. You may keep it or choose a more cautious
+one: BUY or SELL can become WAIT or NO TRADE, and WAIT can become NO TRADE. Nothing can become BUY or SELL.
+Choose the more cautious verdict when a serious counterargument is unresolved or the case rests on
+assumptions. NO TRADE is a good outcome, not a failure.
+
+In the explanation, give the reasons in two to five plain sentences. Copy numbers exactly from the
+input, and do not mention data on the "unavailable" list as if it were known. confidence is 0 to 100."""
 
 REPORT_SCHEMA = {
     "type": "object",
@@ -187,6 +279,28 @@ REPORT_SCHEMA = {
 }
 
 
+STATEMENT_FIELDS = {"text": {"type": "string"}, "evidence_ids": {"type": "array", "items": {"type": "string"}}}
+
+
+def _list_schema(key: str, fields: dict) -> dict:
+    return {
+        "type": "object", "additionalProperties": False, "required": [key],
+        "properties": {key: {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}}},
+    }
+
+
+CHALLENGE_SCHEMA = _list_schema("challenges", {"claim_id": {"type": "string"}, **STATEMENT_FIELDS})
+ANSWER_SCHEMA = _list_schema("answers", {
+    "challenge_id": {"type": "string"}, "outcome": {"type": "string", "enum": ["defended", "conceded"]},
+    **STATEMENT_FIELDS})
+JUDGMENT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["verdict", "confidence", "explanation"],
+    "properties": {"verdict": {"type": "string", "enum": ["BUY", "SELL", "WAIT", "NO TRADE"]},
+                   "confidence": {"type": "integer"}, "explanation": {"type": "string"}},
+}
+
+
 def snapshot_prompt(snapshot: Snapshot) -> str:
     """The same text for both agents; raw candles stay out because the evidence summarises them."""
     return json.dumps({
@@ -198,12 +312,28 @@ def snapshot_prompt(snapshot: Snapshot) -> str:
     }, indent=1)
 
 
-def parse_draft(text: str) -> DraftReport:
+def _claims_text(report: AgentReport) -> str:
+    return json.dumps([{"claim_id": c.id, "text": c.text, "evidence_ids": [e.id for e in c.evidence]}
+                       for c in report.claims], indent=1)
+
+
+def _exchanges_text(exchanges: list[Exchange], claims: dict[str, str]) -> str:
+    return json.dumps([{
+        "challenge_id": x.id, "claim_id": x.claim_id, "claim": claims[x.claim_id],
+        "challenge": x.challenge, "challenge_evidence_ids": [e.id for e in x.challenge_evidence],
+        "outcome": x.outcome, "answer": x.answer,
+    } for x in exchanges], indent=1)
+
+
+def parse(text: str, build):
     try:
-        raw = json.loads(text)
-        return DraftReport(**{**raw, "claims": [Claim(**c) for c in raw["claims"]]})
+        return build(json.loads(text))
     except (ValueError, TypeError, KeyError) as exc:
-        raise AgentError(f"The model's report did not match the schema: {exc}") from exc
+        raise AgentError(f"The model's reply did not match the schema: {exc}") from exc
+
+
+def parse_draft(text: str) -> DraftReport:
+    return parse(text, lambda raw: DraftReport(**{**raw, "claims": [Claim(**c) for c in raw["claims"]]}))
 
 
 class ClaudeEngine:
@@ -215,18 +345,20 @@ class ClaudeEngine:
         self.client = client or anthropic.AsyncAnthropic()
         self.name = f"claude:{self.model}"
 
-    async def analyse(self, role: AgentRole, snapshot: Snapshot) -> DraftReport:
+    async def _ask(self, system: str, snapshot: Snapshot, task: str, schema: dict) -> str:
         import anthropic
 
         try:
             async with self.client.beta.messages.stream(
                 model=self.model,
                 max_tokens=32000,
-                system=SYSTEM.format(name=role.name, brief=role.brief, side=role.side,
-                                     opponent=role.opponent),
-                messages=[{"role": "user", "content": snapshot_prompt(snapshot)}],
-                output_config={"effort": self.effort,
-                               "format": {"type": "json_schema", "schema": REPORT_SCHEMA}},
+                system=system,
+                messages=[{"role": "user", "content": [
+                    {"type": "text", "text": snapshot_prompt(snapshot),
+                     "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": task},
+                ]}],
+                output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": schema}},
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             ) as stream:
@@ -243,7 +375,47 @@ class ClaudeEngine:
         if message.stop_reason != "end_turn":
             raise AgentError(f"The model stopped early: {message.stop_reason}",
                              retryable=message.stop_reason != "refusal")
-        return parse_draft("".join(b.text for b in message.content if b.type == "text"))
+        return "".join(b.text for b in message.content if b.type == "text")
+
+    @staticmethod
+    def _system(role: AgentRole) -> str:
+        return SYSTEM.format(name=role.name, brief=role.brief, side=role.side, opponent=role.opponent)
+
+    async def analyse(self, role: AgentRole, snapshot: Snapshot) -> DraftReport:
+        return parse_draft(await self._ask(
+            self._system(role), snapshot, REPORT_TASK.format(side=role.side), REPORT_SCHEMA))
+
+    async def challenge(self, role: AgentRole, snapshot: Snapshot,
+                        opponent: AgentReport) -> list[DraftChallenge]:
+        task = CHALLENGE_TASK.format(opponent=role.opponent, side=role.side, limit=MAX_CHALLENGES,
+                                     claims=_claims_text(opponent))
+        return parse(await self._ask(self._system(role), snapshot, task, CHALLENGE_SCHEMA),
+                     lambda raw: [DraftChallenge(**c) for c in raw["challenges"]])
+
+    async def answer(self, role: AgentRole, snapshot: Snapshot, own: AgentReport,
+                     challenges: list[Exchange]) -> list[DraftAnswer]:
+        task = ANSWER_TASK.format(opponent=role.opponent, side=role.side,
+                                  challenges=_exchanges_text(challenges, {c.id: c.text for c in own.claims}))
+        return parse(await self._ask(self._system(role), snapshot, task, ANSWER_SCHEMA),
+                     lambda raw: [DraftAnswer(**a) for a in raw["answers"]])
+
+    async def judge(self, snapshot: Snapshot, bullish: AgentReport, bearish: AgentReport,
+                    specialists: list[SpecialistReport], exchanges: list[Exchange],
+                    proposal: Decision) -> DraftJudgment:
+        claims = {c.id: c.text for r in (bullish, bearish) for c in r.claims}
+        task = "\n\n".join([
+            f"Bullish claims:\n{_claims_text(bullish)}", f"Bearish claims:\n{_claims_text(bearish)}",
+            f"Exchanges:\n{_exchanges_text(exchanges, claims)}",
+            "Specialists:\n" + json.dumps([{
+                "agent": r.agent, "status": r.status, "lean": r.lean, "summary": r.summary,
+                "evidence_ids": [e.id for e in r.findings], "missing": r.missing} for r in specialists], indent=1),
+            "Proposed decision:\n" + json.dumps({
+                "verdict": proposal.verdict, "confidence": proposal.confidence,
+                "plan": asdict(proposal.plan) if proposal.plan else None,
+                "checks": [asdict(g) for g in proposal.gates]}, indent=1),
+        ])
+        return parse(await self._ask(JUDGE_SYSTEM, snapshot, task, JUDGMENT_SCHEMA),
+                     lambda raw: DraftJudgment(**raw))
 
 
 def make_engine(name: str | None = None) -> Engine:

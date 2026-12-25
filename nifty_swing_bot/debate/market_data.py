@@ -29,6 +29,7 @@ INDICES = {
     "BANKNIFTY": Instrument("BANKNIFTY", "NIFTY Bank", "NSE", "NSE_INDEX|Nifty Bank", True),
     "SENSEX": Instrument("SENSEX", "S&P BSE Sensex", "BSE", "BSE_INDEX|SENSEX", True),
 }
+INDIA_VIX = Instrument("INDIAVIX", "India VIX", "NSE", "NSE_INDEX|India VIX", True)
 INDEX_ALIASES = {"NIFTY50": "NIFTY", "NIFTYBANK": "BANKNIFTY"}
 
 

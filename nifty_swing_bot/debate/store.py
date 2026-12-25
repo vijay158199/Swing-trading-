@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict
 
 from nifty_swing_bot.database import db
-from nifty_swing_bot.debate.models import AgentReport, Snapshot
+from nifty_swing_bot.debate.models import AgentReport, Snapshot, SpecialistReport
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS debate_runs (
@@ -63,12 +63,14 @@ class RunStore:
             conn.execute("UPDATE debate_runs SET status = ?, error = ? WHERE run_id = ?",
                          (status, error, run_id))
 
-    def save_report(self, run_id: str, round_no: int, report: AgentReport) -> None:
+    def save_report(self, run_id: str, round_no: int, report: AgentReport | SpecialistReport) -> None:
+        self.save_record(run_id, round_no, report.agent, report.status, asdict(report))
+
+    def save_record(self, run_id: str, round_no: int, agent: str, status: str, body: dict) -> None:
         with db.session(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO debate_reports (run_id, round, agent, status, report_json) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (run_id, round_no, report.agent, report.status, json.dumps(asdict(report))))
+                "VALUES (?, ?, ?, ?, ?)", (run_id, round_no, agent, status, json.dumps(body)))
 
     def log(self, run_id: str, actor: str, event: str, detail: str = "") -> None:
         with db.session(self.db_path) as conn:
@@ -88,7 +90,7 @@ class RunStore:
                 (run_id,)).fetchall()
         out = dict(run)
         out["snapshot"] = json.loads(out.pop("snapshot_json") or "null")
-        out["reports"] = [{"round": r["round"], **json.loads(r["report_json"])} for r in reports]
+        out["reports"] = [{"round": r["round"], "agent": r["agent"], **json.loads(r["report_json"])} for r in reports]
         out["logs"] = [dict(r) for r in logs]
         return out
 

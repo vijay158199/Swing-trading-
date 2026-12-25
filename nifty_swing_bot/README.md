@@ -104,13 +104,27 @@ app falls back to any locally cached data (`data/cache/*.csv`) and
 otherwise reports clearly that live data couldn't be fetched — it never
 fabricates candles.
 
-## Agent Debate (round 1)
+## Agent Debate
 
-The **Agent Debate** page freezes one market snapshot and gives it to a
-Bullish and a Bearish analyst that run at the same time and never see each
-other's report. The later rounds and the final decision are not built yet, so
-the page gives no verdict.
+The **Agent Debate** page freezes one market snapshot and runs four rounds on it:
 
+1. The Bullish and Bearish analysts report at the same time and never see each
+   other's work. The Technical, Liquidity, News, Order Flow and Risk
+   specialists read the same snapshot.
+2. Each analyst challenges the other's claims.
+3. Each defends or concedes. A missing or invalid answer counts as conceded.
+4. The Decision Maker returns BUY, SELL, WAIT or NO TRADE.
+
+The verdict comes from the coded checks in `debate/decision.py`: current
+prices, a clear winner, a verified entry within reach, no specialist against
+it, and risk/reward of at least 1:2. Failing any check, or an agent failing in
+any round, means NO TRADE. If only the entry trigger is missing, it is WAIT. A
+Claude judge can make the verdict more cautious, never less. Nothing places an
+order.
+
+- **Not available yet.** News, FII/DII, delivery and order flow have no
+  connected source. The News and Order Flow specialists say so and take no
+  side, and confidence is capped at 70.
 - **Evidence.** Code computes every fact from Upstox daily candles (weekly
   bars are built from them, 15-minute is optional) and numbers it. Agents
   cite those numbers. `debate/validation.py` drops a claim that cites
@@ -130,7 +144,7 @@ the page gives no verdict.
   Do not open this page to other people without a licensed data vendor.
 
 `DEBATE_LIVE=1 python -m pytest nifty_swing_bot/tests/test_debate_live.py`
-runs the agents on real prices.
+runs whole debates on real prices. No verdict has been backtested for profit.
 
 ## Architecture
 

@@ -1,4 +1,4 @@
-"""Round 1 on real exchange prices. Needs the network, so it is opt-in:
+"""The debate on real exchange prices. Needs the network, so it is opt-in:
 
     DEBATE_LIVE=1 python -m pytest nifty_swing_bot/tests/test_debate_live.py
 """
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get("DEBATE_LIVE"), reason="set D
 
 def run(tmp_path, symbol, exchange, date, **kw):
     o = Orchestrator(RulesEngine(), market_data.UpstoxMarketData(), RunStore(tmp_path / "t.db"))
-    return asyncio.run(o.run_round_one(symbol, exchange, pd.Timestamp(f"{date} 16:00", tz="Asia/Kolkata"), **kw))
+    return asyncio.run(o.run(symbol, exchange, pd.Timestamp(f"{date} 16:00", tz="Asia/Kolkata"), **kw))
 
 
 @pytest.mark.parametrize("symbol, exchange, bull, bear", [
@@ -35,6 +35,17 @@ def test_real_prices(tmp_path, symbol, exchange, bull, bear):
     assert not r.bullish.rejected and not r.bearish.rejected
     if bull:
         assert (r.bullish.stance, r.bearish.stance) == (bull, bear)
+
+
+@pytest.mark.parametrize("symbol, date, verdict", [
+    ("HDFCBANK", "2026-11-23", "BUY"), ("RELIANCE", "2026-06-22", "SELL"),
+    ("MARUTI", "2026-12-24", "WAIT"), ("NIFTY", "2026-12-24", "NO TRADE")])
+def test_each_verdict_on_real_prices(tmp_path, symbol, date, verdict):
+    d = run(tmp_path, symbol, "NSE", date).decision
+    assert d.verdict == verdict, d.explanation
+    if verdict in ("BUY", "SELL"):
+        p, sign = d.plan, 1 if verdict == "BUY" else -1
+        assert sign * p.stop_loss < sign * p.entry < sign * p.target_1 and p.risk_reward >= 2
 
 
 def test_intraday_uses_only_closed_candles(tmp_path):

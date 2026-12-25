@@ -19,7 +19,7 @@ from nifty_swing_bot.debate import market_data
 from nifty_swing_bot.debate.models import (
     Evidence, Instrument, MarketDataError, Snapshot, Unavailable,
 )
-from nifty_swing_bot.strategy import displacement, fvg, indicators, liquidity, order_block
+from nifty_swing_bot.strategy import displacement, fibonacci, fvg, indicators, liquidity, order_block
 from nifty_swing_bot.strategy.structure import classify_structure, find_bullish_structure_break
 from nifty_swing_bot.strategy.swing import detect_swings
 
@@ -32,6 +32,9 @@ ZONE_LOOKBACK = 120
 RANGE_BARS = 60
 VOLUME_BARS = 20
 VOLUME_RATIO_THRESHOLD = 1.2
+ENTRY_WINDOW = 3        # daily candles after a retest in which an entry may still trigger
+TARGET_LEVELS = 3
+GOLDEN_RATIO = 0.618
 TF_NAME = {"1W": "weekly", "1D": "daily", "15m": "15-minute"}
 
 UNAVAILABLE = [
@@ -96,7 +99,22 @@ def _structure_breaks(df: pd.DataFrame, swings: list, tf: str) -> list:
     return sorted(events.values(), key=lambda e: e.timestamp)
 
 
-def _directional(b: _Builder, df: pd.DataFrame, tf: str, side: str) -> None:
+def _retest(daily: pd.DataFrame, since: pd.Timestamp, low: float, high: float,
+            bullish: bool) -> tuple[bool, pd.Timestamp | None]:
+    """(first touch is recent or never happened, latest retest before the last candle).
+
+    The last candle cannot be its own retest: entries need a later candle.
+    """
+    after = daily[daily.index > since]
+    touches = after.index[(after["low"] <= high) & (after["high"] >= low)]
+    window = daily.index[-(ENTRY_WINDOW + 1)]
+    recent = [t for t in touches if window <= t < daily.index[-1]]
+    fresh = len(touches) == 0 or touches[0] >= window
+    closed_through = (after["close"] < low).any() if bullish else (after["close"] > high).any()
+    return fresh and not closed_through, recent[-1] if recent else None
+
+
+def _directional(b: _Builder, df: pd.DataFrame, tf: str, side: str, daily: pd.DataFrame) -> None:
     """Structure breaks, order blocks and fair value gaps for one side."""
     bullish = side == "bullish"
     frame, pivot = (df, 0.0) if bullish else reflect(df)
@@ -135,25 +153,36 @@ def _directional(b: _Builder, df: pd.DataFrame, tf: str, side: str) -> None:
         if flags["is_displacement"].iloc[i]
     ]
     blocks = order_block.detect_bullish_order_blocks(frame, tf, events, breaks)
-    order_block.mark_mitigation(blocks, frame)
-    zones = {(ob.time, *zone(ob.low, ob.high)) for ob in blocks if not ob.mitigated}
-
+    zones = {(ob.time, ob.structure_break_time, *zone(ob.low, ob.high)) for ob in blocks}
     gaps = fvg.detect_bullish_fvgs(frame.iloc[-ZONE_LOOKBACK:], tf)
     fvg.mark_fvg_taps_and_fills(gaps, frame)
-    gap_zones = {(g.created_at, *zone(g.low, g.high)) for g in gaps if not g.filled}
+    gap_zones = {(g.created_at, g.created_at, *zone(g.low, g.high)) for g in gaps if not g.filled}
 
+    # Retests are read on daily candles, except for 15-minute zones.
+    touch_frame = df if tf == "15m" else daily
     for prefix, category, label, found in (
         ("OB", "order_block", "order block", zones),
         ("FVG", "fvg", "fair value gap", gap_zones),
     ):
-        state = "unmitigated" if prefix == "OB" else "not fully filled"
-        # Only zones price has not already closed through are usable.
-        usable = [z for z in found if (z[1] < last if bullish else z[2] > last)]
-        for at, low, high in sorted(usable, key=lambda z: abs((z[1] + z[2]) / 2 - last))[:2]:
+        usable = []
+        for at, since, low, high in found:
+            if low >= last if bullish else high <= last:
+                continue  # price already closed through it
+            fresh, retest = _retest(touch_frame, since, low, high, bullish)
+            if prefix == "FVG" or fresh:
+                usable.append((at, low, high, retest))
+        usable.sort(key=lambda z: abs((z[1] + z[2]) / 2 - last))
+        for at, low, high, retest in usable[:2]:
+            state = "unmitigated" if prefix == "OB" else "not fully filled"
+            if retest is not None:
+                state = f"was retested on {_date(retest, tf)}"
+            else:
+                state = f"is {state}"
             b.add(f"{letter}-{prefix}", category, side, tf,
                   f"{side.capitalize()} {name} {label} from {_date(at, tf)} spans "
-                  f"{low:,.2f} to {high:,.2f} and is {state}.",
-                  {"low": low, "high": high}, at)
+                  f"{low:,.2f} to {high:,.2f} and {state}.",
+                  {"low": low, "high": high,
+                   "retested_at": retest.isoformat() if retest is not None else None}, at)
 
 
 def _liquidity(b: _Builder, df: pd.DataFrame, tf: str) -> None:
@@ -187,6 +216,21 @@ def _liquidity(b: _Builder, df: pd.DataFrame, tf: str) -> None:
                   f"Nearest unswept {name} {label} liquidity {where} price is {lvl.price:,.2f}.",
                   {"level": lvl.price, "pool_side": lvl.side}, lvl.confirmed_at)
 
+    if tf == "15m":
+        return
+    # Targets use swing and equal highs and lows. The previous day's high and
+    # low change every session, so they are too close and too weak to aim for.
+    for side_code, label, where in (("BSL", "buy-side", "above"), ("SSL", "sell-side", "below")):
+        levels = sorted({
+            round(p.price, 2) for p in pool
+            if p.side == side_code and not p.swept and not p.level_type.startswith("PREV")
+            and (p.price > last if side_code == "BSL" else p.price < last)
+        }, reverse=side_code == "SSL")[:TARGET_LEVELS]
+        for level in levels:
+            b.add(f"{letter}-TARGET", "liquidity_target", "neutral", tf,
+                  f"Unswept {name} {label} liquidity from a swing or equal level sits {where} "
+                  f"price at {level:,.2f}.", {"level": level, "pool_side": side_code}, last_time)
+
 
 def _trend(b: _Builder, df: pd.DataFrame, tf: str, prefix: str = "", label: str = "Price",
            source: str | None = None) -> None:
@@ -215,6 +259,33 @@ def _indicators(b: _Builder, daily: pd.DataFrame, is_index: bool) -> None:
               f"and EMA200 {ema[200]:,.2f}.",
               {"close": close, "ema20": ema[20], "ema50": ema[50], "ema200": ema[200]}, at)
 
+    delta = daily["close"].diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean().iloc[-1]
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean().iloc[-1]
+    rsi = float(100 * gain / (gain + loss)) if gain + loss else 50.0
+    note = " (overbought)" if rsi >= 70 else " (oversold)" if rsi <= 30 else ""
+    side = "bullish" if 55 <= rsi < 70 else "bearish" if 30 < rsi <= 45 else "neutral"
+    b.add("D-RSI", "rsi", side, "1D", f"Daily RSI14 is {rsi:.1f}{note}.", {"rsi": rsi}, at)
+
+    macd = daily["close"].ewm(span=12, adjust=False).mean() - daily["close"].ewm(span=26, adjust=False).mean()
+    signal = float(macd.ewm(span=9, adjust=False).mean().iloc[-1])
+    line = float(macd.iloc[-1])
+    b.add("D-MACD", "macd", "bullish" if line > signal else "bearish", "1D",
+          f"Daily MACD (12, 26, 9) is {line:,.2f} against a signal line of {signal:,.2f}.",
+          {"macd": line, "signal": signal}, at)
+
+    swings = detect_swings(daily, "1D")
+    highs, lows = ([s for s in swings if s.kind == k] for k in ("high", "low"))
+    if highs and lows and highs[-1].price > lows[-1].price:
+        top, bottom = highs[-1], lows[-1]
+        rising = bottom.bar_time < top.bar_time
+        levels = fibonacci.calculate_fib_levels(bottom.price, top.price, [GOLDEN_RATIO])
+        golden = levels.levels[GOLDEN_RATIO] if rising else bottom.price + top.price - levels.levels[GOLDEN_RATIO]
+        b.add("D-FIB", "fibonacci", "neutral", "1D",
+              f"The {GOLDEN_RATIO} retracement of the latest {'rising' if rising else 'falling'} swing "
+              f"between {bottom.price:,.2f} and {top.price:,.2f} is {golden:,.2f}.",
+              {"level": golden, "low": bottom.price, "high": top.price}, at)
+
     window = daily.iloc[-RANGE_BARS:]
     low, high = float(window["low"].min()), float(window["high"].max())
     position = (close - low) / (high - low) * 100
@@ -241,6 +312,27 @@ def _indicators(b: _Builder, daily: pd.DataFrame, is_index: bool) -> None:
               f"Over {VOLUME_BARS} sessions, volume on rising days was {ratio:.2f} times volume on "
               f"falling days. This is total traded volume and does not show who traded.",
               {"ratio": ratio, "up_volume": up, "down_volume": down}, at)
+
+
+def _vwap(b: _Builder, bars: pd.DataFrame) -> None:
+    session = bars[bars.index.date == bars.index[-1].date()]
+    if not session["volume"].sum():
+        return  # index candles carry no volume
+    typical = (session["high"] + session["low"] + session["close"]) / 3
+    vwap = float((typical * session["volume"]).sum() / session["volume"].sum())
+    close = float(session["close"].iloc[-1])
+    b.add("M-VWAP", "vwap", "bullish" if close > vwap else "bearish", "15m",
+          f"The last 15-minute close {close:,.2f} compares with a session VWAP of {vwap:,.2f}, "
+          f"estimated from 15-minute candles.", {"close": close, "vwap": vwap}, session.index[-1])
+
+
+def _vix(b: _Builder, vix: pd.DataFrame) -> None:
+    year = vix["close"].iloc[-250:]
+    level = float(year.iloc[-1])
+    rank = float((year < level).mean() * 100)
+    b.add("MKT-VIX", "market_risk", "neutral", "1D",
+          f"India VIX closed at {level:.2f}, higher than {rank:.0f}% of the last {len(year)} sessions.",
+          {"vix": level, "percentile": rank}, vix.index[-1])
 
 
 def _records(df: pd.DataFrame) -> list[list]:
@@ -310,10 +402,19 @@ def build_snapshot(provider, instrument: Instrument, as_of: pd.Timestamp,
             notes.append(f"Too few {TF_NAME[tf]} candles for structure analysis.")
             continue
         _trend(b, df, tf)
-        _directional(b, df, tf, "bullish")
-        _directional(b, df, tf, "bearish")
+        _directional(b, df, tf, "bullish", daily)
+        _directional(b, df, tf, "bearish", daily)
         _liquidity(b, df, tf)
     _indicators(b, daily, instrument.is_index)
+
+    if "15m" in frames:
+        _vwap(b, frames["15m"])
+    try:
+        vix = load_daily(market_data.INDIA_VIX)
+        _vix(b, vix)
+        frames["VIX_1D"] = vix
+    except MarketDataError as exc:
+        unavailable.append(Unavailable("market_risk", f"India VIX candles failed: {exc}"))
 
     if not instrument.is_index:
         try:

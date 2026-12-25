@@ -438,7 +438,7 @@ def main():
     elif page == "Settings":
         page_settings()
     elif page == "Agent Debate":
-        debate_page.render()
+        debate_page.render(capital, risk_pct)
 
 
 if __name__ == "__main__":
